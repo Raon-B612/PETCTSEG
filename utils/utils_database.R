@@ -129,7 +129,11 @@ update_seg_db <- function() {
 
 ## quick database uptake ##
 quick_db_uptake <- function() {
-  df <- tibble(db_dir = dir_ls(gz_all, type = 'directory', regexp = '\\d{8}$')) |>
+  current_df <- read_csv(path(share_dir, 'seg_db.csv'), show_col_types = FALSE) |>
+    mutate(accn = str_pad(accn, 10, pad = 0))
+  
+  # df <- tibble(db_dir = dir_ls(gz_all, type = 'directory', regexp = '\\d{8}$')) |>
+  df <- tibble(db_dir = dir_ls_recursive(src_dir)) |>
     mutate(
       subjid_long = basename(db_dir),
       pdate  = str_extract(subjid_long, '\\d{8}$') |> ymd(),
@@ -147,8 +151,8 @@ quick_db_uptake <- function() {
       any(!file.exists(all_files)))
     cli::cli_abort('Missing image files..')
   else
-    write_csv(df, path(share_dir, "seg_db.csv"))
+    df <- bind_rows(current_df, df) |> distinct()
+  write_csv(df, path(share_dir, "seg_db.csv"))
   
   return(df)
 }
-
