@@ -12,12 +12,10 @@ seg_db <- read_csv(path(share_dir, "seg_db.csv"), show_col_types = FALSE)
 seg_db$pdate[1]
 
 #-- 01. preprocessing --#
-dcm_df <- read_dicom_dir(dcm_dir = 'E:/PETCTDCM/')
-
-py <- "C:/Python313/python.exe"
+dcm_df <- read_dicom_dir(dcm_dir = 'F:/PETCTDCM/')
 
 processx::run(
-  py, 
+  "C:/Python313/python.exe", 
   args = c("petct_batch_pipeline.py", "--workers", "12", "--overwrite"),
   wd = script_dir,         # 작업 폴더 지정
   echo = TRUE,             # 실시간 출력
