@@ -127,6 +127,18 @@ update_seg_db <- function() {
   return(df_final)
 }
 
+## convert temp_dir to arx_dir
+temp_to_arx <- function(indir) {
+  # indir <- df$db_dir[1]
+  output_root <- case_when(
+    str_detect(str_extract(indir, '[A-Z0-9]+[BMPV]\\d{10,13}'), "^(C1|C2|DC|EN|G5|G6|G7|GS|H1|H3|HC|HM|M1|M2|M3|M5|M7|M8|M9|OB|PSMA|PSMA2|PSMA3|TMJ|UR)[BMPVX]") ~ "D:",
+    str_detect(str_extract(indir, '[A-Z0-9]+[BMPV]\\d{10,13}'), "^(AN|CA|CM|EY|G1|G2|G4|G8|G9|MU|N1|NM|NS|NU|O1|OB|OS|P1|PS|PY|RD|RH|SK|TR)[BMPVX]") ~ "E:",
+    TRUE ~ 'C:/Temp/Unsorted'
+  )
+  outdir <- str_replace(indir, 'C:/Temp/PETCTSRC', output_root)
+  return(outdir)
+}
+
 ## quick database uptake ##
 quick_db_uptake <- function() {
   current_df <- read_csv(path(share_dir, 'seg_db.csv'), show_col_types = FALSE) |>
@@ -143,15 +155,20 @@ quick_db_uptake <- function() {
       suv = path(db_dir, paste0('SUV_', subjid, '.nii.gz')),
       qdate = Sys.Date()
     ) |>
+    # bind_rows(current_df) |>
+    mutate(
+      db_dir = temp_to_arx(db_dir),
+      ct = temp_to_arx(ct),
+      suv = temp_to_arx(suv)
+    ) |>
     arrange(desc(pdate))
   
   all_files <- c(df$ct, df$suv) |> as.character()
   
-  if (any(file_size(all_files) == 0) |
-      any(!file.exists(all_files)))
+  if (any(file_size(all_files) == 0) | any(!file.exists(all_files)))
     cli::cli_abort('Missing image files..')
   else
-    df <- bind_rows(current_df, df) |> distinct()
+    df <- bind_rows(current_df, df) |> distinct() |> arrange(desc(pdate))
   write_csv(df, path(share_dir, "seg_db.csv"))
   
   return(df)
