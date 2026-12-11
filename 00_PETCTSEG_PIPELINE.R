@@ -21,8 +21,6 @@ processx::run(
   echo = TRUE,             # 실시간 출력
   error_on_status = TRUE)  # 파이썬이 실패하면 R에서도 에러
 
-delete_deprecated(src_dir)
-
 # -- 02. segmentation --#
 prepare_segmentation(src_dir, task = "all")
 
