@@ -1,8 +1,8 @@
 # Build DICOM to NIfTI mapping
-read_dicom_dir <- function(src_dir = "C:/Temp/PETCTSRC/", dcm_dir = dcm_path, overwrite = FALSE) {
-  message("[INFO] ", path(dcm_dir), " --> ", path(src_dir))
+read_dicom_dir <- function(from = dcm_apth, to = "C:/Temp/PETCTSRC/", update = TRUE) {
+  message("[INFO] ", path(from), " --> ", path(to))
 
-  dcm_df <- dir_ls(dcm_dir, type = "directory", recurse = TRUE, regexp = "(CT|PT)$") |>
+  dcm_df <- dir_ls(from, type = "directory", recurse = TRUE, regexp = "(CT|PT)$") |>
     tibble(dir = _) |>
     mutate(
       subjid_long = str_extract(dir, patterns$subjid_long),
@@ -18,14 +18,14 @@ read_dicom_dir <- function(src_dir = "C:/Temp/PETCTSRC/", dcm_dir = dcm_path, ov
     ) |>
     left_join(seg_db |> select(subjid_long, qdate), by = "subjid_long")
   
-  if (overwrite==FALSE) dcm_df <-  filter(dcm_df, is.na(qdate))
+  if (update==TRUE) dcm_df <-  filter(dcm_df, is.na(qdate))
   
   dcm_df <- dcm_df |>
     mutate(
       subjid      = str_extract(subjid_long, patterns$subjid),
       pdate       = str_extract(subjid_long, "\\d{8}$") |> ymd(),
       prefix      = str_extract(subjid_long, patterns$prefix),
-      output_dir  = path(src_dir, prefix, subjid_long),
+      output_dir  = path(to, prefix, subjid_long),
       ct          = path(output_dir, paste0("CT_", subjid, ".nii.gz")),
       suv         = path(output_dir, paste0("SUV_", subjid, ".nii.gz")),
       pet         = path(output_dir, paste0("PET_", subjid, ".nii.gz"))
@@ -68,11 +68,11 @@ dcm2nii_pet <- function(dicom_df = dcm_df) {
 }
 
 # SUV image resampling to CT space
-resample_suv_to_ct <- function(source_dir, overwrite = "FALSE") {
-  rename_lx(source_dir)
-  delete_deprecated(source_dir)
+resample_suv_to_ct <- function(src_dir, overwrite = "FALSE") {
+  rename_lx(src_dir)
+  delete_deprecated(src_dir)
 
-  gz_df <- dir_parsing(source_dir)
+  gz_df <- dir_parsing(src_dir)
 
   incomplete <- gz_df |> filter(!file.exists(ct) | !file.exists(suv))
   if (nrow(incomplete) != 0) stop(cat("[ERROR] missing NifTI files in", unlist(select(incomplete, dir)), ".."))
@@ -116,12 +116,12 @@ run_moose <- function() {
 }
 
 # Prepare CSV files for segmentation
-prepare_segmentation <- function(source_dir = gz_dir, task = "all") {
-  # source_dir <- gz_dir; task <- 'all'
-  rename_moose(source_dir)
+prepare_segmentation <- function(src_dir = work_dir, task = "all") {
+  # src_dir <- work_dir; task <- 'all'
+  rename_moose(src_dir)
 
-  # rename_moose(source_dir)
-  gz_df <- dir_parsing(source_dir) |> generate_expanded_df()
+  # rename_moose(src_dir)
+  gz_df <- dir_parsing(src_dir) |> generate_expanded_df()
 
   ctx <- filter(gz_df, !file.exists(ct))
   if (nrow(ctx) != 0) stop(sprintf("Missing CT image(s):\n%s", paste(pull(ctx, dir), collapse = "\n")))
@@ -164,17 +164,17 @@ prepare_segmentation <- function(source_dir = gz_dir, task = "all") {
 }
 
 
-# High-level segmentation wrapper
-segment_ct <- function(source_dir) {
-  run_totalsegmentator()
-  run_moose()
-  rename_moose(source_dir)
-}
+# # High-level segmentation wrapper
+# segment_ct <- function(src_dir) {
+#   run_totalsegmentator()
+#   run_moose()
+#   rename_moose(src_dir)
+# }
 
 # Run ROI measurement
-measure_roi <- function(source_dir = gz_dir, overwrite = TRUE, interim = FALSE) {
-  # source_dir <- hc_dir; interim=TRUE
-  df <- dir_parsing(source_dir) |> generate_expanded_df()
+measure_roi <- function(src_dir = work_dir, overwrite = TRUE, interim = FALSE) {
+  # src_dir <- hc_dir; interim=TRUE
+  df <- dir_parsing(src_dir) |> generate_expanded_df()
 
   if (interim == TRUE) {
     df <- df |>
@@ -198,8 +198,8 @@ measure_roi <- function(source_dir = gz_dir, overwrite = TRUE, interim = FALSE) 
   overwrite_flag <- if (overwrite) "--overwrite" else ""
 
   py_script <- path(script_dir, "measurement", "measure_roi.py")
-  cmd_str <- sprintf('start "MEASURE_ROI" cmd /k python -u "%s" %s %s', py_script, hdd_flag, overwrite_flag)
-  shell(cmd_str, wait = FALSE)
+  cmd_str <- sprintf('start "MEASURE_ROI" cmd /s python -u "%s" %s %s', py_script, hdd_flag, overwrite_flag)
+  shell(cmd_str, wait = TRUE)
 }
 
 # Helper: Empty QC data table
