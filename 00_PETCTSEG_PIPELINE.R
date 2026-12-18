@@ -4,16 +4,20 @@ source("~/CONFIG.R")
 source("~/PETCTSEG/CONFIG_PETCTSEG.R")
 
 # set working directory
-src_dir <- "C:/Temp/PETCTSRC/"
-# unlink(src_dir, recursive = TRUE)
-dir_create(src_dir)
+work_dir <- "C:/Temp/PETCTSRC/"
+src_dir <- work_dir
+# unlink(work_dir, recursive = TRUE)
+dir_create(work_dir)
 
 # quick update segmentation database
 seg_db <- read_csv(path(share_dir, "seg_db.csv"), show_col_types = FALSE)
 seg_db$pdate[1]
 
 #-- 01. preprocessing --#
-dcm_df <- read_dicom_dir(dcm_dir = 'F:/PETCTDCM/')
+dcm_path <- c('G:/PETCTDCM', 'F:/PETCTDCM', 'E:/PETCTDCM') %>%
+  .[dir.exists(.)] |>
+  first()
+dcm_df <- read_dicom_dir(from = dcm_path, to = work_dir, update = TRUE) # update mode <- covert new cases only, but always overwrite work_dir
 
 processx::run(
   "C:/Python313/python.exe", 
@@ -23,10 +27,10 @@ processx::run(
   error_on_status = TRUE)  # 파이썬이 실패하면 R에서도 에러
 
 # -- 02. segmentation --#
-prepare_segmentation(src_dir, task = "all")
+prepare_segmentation(src_dir = work_dir, task = "all")
 
 #-- 03. roi_measurement and summary --#
-measure_roi(src_dir, overwrite = TRUE)
+measure_roi(src_dir = work_dir, overwrite = TRUE, interim = FALSE) #interim <- allow incomplete segmentation.
 summarize_subject_measures(overwrite = TRUE)
 
 #-- 04. distribute_processed_files --#
