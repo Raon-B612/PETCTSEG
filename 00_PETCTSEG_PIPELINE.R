@@ -5,6 +5,7 @@ source("~/PETCTSEG/CONFIG_PETCTSEG.R")
 
 # set working directory
 src_dir <- "C:/Temp/PETCTSRC/"
+# unlink(src_dir, recursive = TRUE)
 dir_create(src_dir)
 
 # quick update segmentation database
