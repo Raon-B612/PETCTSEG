@@ -17,7 +17,7 @@ seg_db$pdate[1]
 dcm_path <- c('G:/PETCTDCM', 'F:/PETCTDCM', 'E:/PETCTDCM') %>%
   .[dir.exists(.)] |>
   first()
-dcm_df <- read_dicom_dir(from = dcm_path, to = work_dir, update = TRUE) # update mode <- covert new cases only, but always overwrite work_dir
+dcm_df <- read_dicom_dir(from = dcm_path, to = work_dir, update = FALSE) # update mode <- covert new cases only, but always overwrite work_dir
 
 processx::run(
   "C:/Python313/python.exe", 
