@@ -5,9 +5,6 @@ source("~/PETCTSEG/CONFIG_PETCTSEG.R")
 
 # set working directory
 work_dir <- "C:/Temp/PETCTSRC/"
-src_dir <- work_dir
-# unlink(work_dir, recursive = TRUE)
-dir_create(work_dir)
 
 # quick update segmentation database
 seg_db <- read_csv(path(share_dir, "seg_db.csv"), show_col_types = FALSE)
