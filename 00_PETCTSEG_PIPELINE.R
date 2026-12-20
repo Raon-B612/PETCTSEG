@@ -30,7 +30,7 @@ processx::run(
 prepare_segmentation(src_dir = work_dir, task = "all")
 
 #-- 03. roi_measurement and summary --#
-measure_roi(src_dir = work_dir, overwrite = TRUE, interim = FALSE) #interim <- allow incomplete segmentation.
+measure_roi(src_dir = work_dir, overwrite = TRUE)
 summarize_subject_measures(overwrite = TRUE)
 
 #-- 04. distribute_processed_files --#

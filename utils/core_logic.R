@@ -172,34 +172,25 @@ prepare_segmentation <- function(src_dir = work_dir, task = "all") {
 # }
 
 # Run ROI measurement
-measure_roi <- function(src_dir = work_dir, overwrite = TRUE, interim = FALSE) {
-  # src_dir <- hc_dir; interim=TRUE
+measure_roi <- function(src_dir = work_dir, overwrite = TRUE) {
+  # src_dir <- 'C:/Temp/PETCTSRC/'; overwrite <- TRUE
   df <- dir_parsing(src_dir) |> generate_expanded_df()
 
-  if (interim == TRUE) {
-    df <- df |>
-      filter(csv_missing)
-  } else {
-    incomplete <- df |> filter(img_missing | seg_missing)
-    if (nrow(incomplete) != 0) stop(cat(">> missing image or segmentation files in", unlist(select(incomplete, dir)), ".."))  
-  }
-  
-  # if (overwrite == FALSE) df <- filter(df, csv_missing)
+  if (overwrite == FALSE) df <- filter(df, csv_missing)
 
   measure_df <- df |>
     filter(!img_missing & !seg_missing) |>
     mutate(output_dir = dirname(csv)) |>
     select(subjid, ct, pet, seg, module, output_dir, csv)
   write_csv(measure_df, path(prep_dir, "measure_prep.csv"))
-
+  
   is_hdd <- str_detect(as.character(measure_df$ct[1]), "^[DEde]:")
   hdd_flag <- if (is_hdd) "--hdd" else ""
   
   overwrite_flag <- if (overwrite) "--overwrite" else ""
 
-  py_script <- path(script_dir, "measurement", "measure_roi.py")
-  cmd_str <- sprintf('start "MEASURE_ROI" cmd /s python -u "%s" %s %s', py_script, hdd_flag, overwrite_flag)
-  shell(cmd_str, wait = TRUE)
+  status <- system2("C:/Python313/python.exe", c("-u", shQuote(py_script), hdd_flag, overwrite_flag))
+  if (status != 0) cli_abort("measure_roi.py 실패 (exit code {status})")
 }
 
 # Helper: Empty QC data table
