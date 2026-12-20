@@ -21,7 +21,7 @@ dcm_df <- read_dicom_dir(from = dcm_path, to = work_dir, update = TRUE) # update
 
 processx::run(
   "C:/Python313/python.exe", 
-  args = c("petct_batch_pipeline.py", "--workers", "12", "--overwrite"),
+  args = c("preprocess.py", "--workers", "12", "--overwrite"),
   wd = script_dir,         # 작업 폴더 지정
   echo = TRUE,             # 실시간 출력
   error_on_status = TRUE)  # 파이썬이 실패하면 R에서도 에러
