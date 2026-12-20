@@ -8,7 +8,7 @@ get_filtered_dirs <- function(drive) {
 # Import PACS Excel list
 import_pacs_db <- function(src) {
   null_file <- list.files(
-    "C:/Temp/",
+    share_dir,
     full.names = TRUE,
     recursive = FALSE,
     pattern = src
@@ -27,9 +27,12 @@ import_pacs_db <- function(src) {
       dept = 처방과,
       room = 촬영실_상세
     ) %>%
-    mutate(pdate = str_extract(pdate, "\\d{4}-\\d{2}-\\d{2}") %>% ymd()) %>%
-    distinct() %>%
-    filter(!is.na(pid))
+    mutate(
+      pdate = str_extract(pdate, "\\d{4}-\\d{2}-\\d{2}") %>% ymd(),
+      accn  = as.character(accn)
+      ) %>%
+    filter(!is.na(exam)) |>
+    distinct()
 }
 
 # Simple vectorized approach to reorder rows from the center
