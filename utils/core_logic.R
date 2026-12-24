@@ -177,22 +177,35 @@ prepare_segmentation <- function(src_dir = work_dir, task = "all") {
 measure_roi <- function(src_dir = work_dir, overwrite = TRUE) {
   # src_dir <- 'C:/Temp/PETCTSRC/'; overwrite <- TRUE
   df <- dir_parsing(src_dir) |> generate_expanded_df()
-
+  
   if (overwrite == FALSE) df <- filter(df, csv_missing)
-
+  
   measure_df <- df |>
     filter(!img_missing & !seg_missing) |>
     mutate(output_dir = dirname(csv)) |>
     select(subjid, ct, pet, seg, module, output_dir, csv)
   write_csv(measure_df, path(prep_dir, "measure_prep.csv"))
   
-  is_hdd <- str_detect(as.character(measure_df$ct[1]), "^[DEde]:")
-  hdd_flag <- if (is_hdd) "--hdd" else ""
+  # 처리할 것이 없으면 Python을 부르지 않고 끝낸다
+  if (nrow(measure_df) == 0) {
+    cli_alert_info("측정할 대상이 없습니다.")
+    return(invisible(0))
+  }
   
-  overwrite_flag <- if (overwrite) "--overwrite" else ""
-
-  status <- system2(python_exe, c("-u", shQuote(py_script), hdd_flag, overwrite_flag))
+  # 입력이 D:, E: 드라이브(HDD)에 있으면 --hdd 옵션을 준다
+  is_hdd <- str_detect(as.character(measure_df$ct[1]), "^[DEde]:")
+  
+  py_script <- path.expand('~/PETCTSEG/scripts/measurement/measure_roi.py')
+  args <- c(
+    "-u",                              # Python 출력을 바로바로 표시
+    shQuote(py_script),
+    if (is_hdd) "--hdd",               # 조건이 FALSE면 아무것도 추가되지 않음
+    if (overwrite) "--overwrite"
+  )
+  
+  status <- system2(py, args)
   if (status != 0) cli_abort("measure_roi.py 실패 (exit code {status})")
+  invisible(status)
 }
 
 # Helper: Empty QC data table
