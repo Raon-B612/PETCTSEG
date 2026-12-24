@@ -1,5 +1,5 @@
 # Build DICOM to NIfTI mapping
-read_dicom_dir <- function(from = dcm_apth, to = "C:/Temp/PETCTSRC/", update = TRUE) {
+read_dicom_dir <- function(from = dcm_dir, to = "C:/Temp/PETCTSRC/", update = TRUE) {
   message("[INFO] ", path(from), " --> ", path(to))
 
   dcm_df <- dir_ls(from, type = "directory", recurse = TRUE, regexp = "(CT|PT)$") |>
@@ -15,10 +15,12 @@ read_dicom_dir <- function(from = dcm_apth, to = "C:/Temp/PETCTSRC/", update = T
     pivot_wider(
       names_from  = mod,
       values_from = dir
-    ) |>
-    left_join(seg_db |> select(subjid_long, qdate), by = "subjid_long")
+    )
   
-  if (update==TRUE) dcm_df <-  filter(dcm_df, is.na(qdate))
+  if (update==TRUE) {
+    dcm_df <- left_join(dcm_df, seg_db |> select(subjid_long, qdate), by = "subjid_long") |>
+      filter(is.na(qdate))
+  }
   
   dcm_df <- dcm_df |>
     mutate(

@@ -11,14 +11,14 @@ seg_db <- read_csv(path(share_dir, "seg_db.csv"), show_col_types = FALSE)
 seg_db$pdate[1]
 
 #-- 01. preprocessing --#
-dcm_path <- c('G:/PETCTDCM', 'F:/PETCTDCM', 'E:/PETCTDCM') |>
+dcm_dir <- c('G:/PETCTDCM', 'F:/PETCTDCM', 'E:/PETCTDCM') |>
   keep(dir.exists) |>
   first()
 
 dcm_df <- read_dicom_dir(
-  from = dcm_path, 
+  from = dcm_dir, 
   to = work_dir, 
-  update = FALSE # update mode <- covert TRUE:new cases only; FALSE:ignore, but always overwrite work_dir
+  update = FALSE # update mode <- always overwrite {to}, but covert (TRUE: new cases only, FALSE: all).
   ) 
 
 processx::run(
