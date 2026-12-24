@@ -189,7 +189,7 @@ measure_roi <- function(src_dir = work_dir, overwrite = TRUE) {
   
   overwrite_flag <- if (overwrite) "--overwrite" else ""
 
-  status <- system2("C:/Python313/python.exe", c("-u", shQuote(py_script), hdd_flag, overwrite_flag))
+  status <- system2(python_exe, c("-u", shQuote(py_script), hdd_flag, overwrite_flag))
   if (status != 0) cli_abort("measure_roi.py 실패 (exit code {status})")
 }
 

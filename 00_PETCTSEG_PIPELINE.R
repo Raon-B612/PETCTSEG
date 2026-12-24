@@ -22,7 +22,7 @@ dcm_df <- read_dicom_dir(
   ) 
 
 processx::run(
-  "C:/Python313/python.exe", 
+  python_exe, 
   args = c("preprocess.py", "--workers", "12", "--overwrite"),
   wd = script_dir,         # 작업 폴더 지정
   echo = TRUE,             # 실시간 출력
