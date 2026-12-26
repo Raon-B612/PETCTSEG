@@ -1,233 +1,234 @@
-import os
-import sys
-import re
-import gc
-from pathlib import Path
-from concurrent.futures import ProcessPoolExecutor, as_completed
-import psutil
+﻿#!/usr/bin/env python3
+"""
+Resample SUV to CT grid (PET_*.nii.gz) -- resampling step only.
+
+Input CSV required columns: ct, suv, pet
+  ct  : existing CT_*.nii.gz
+  suv : existing SUV_*.nii.gz
+  pet : output PET_*.nii.gz (always (re)generated and overwritten)
+  (extra columns such as subjid are allowed and carried into the logs)
+
+Logic is identical to the Step 3 of the full PET/CT pipeline:
+  sitk.Resample(suv, ct, identity transform, linear, 0.0, float32)
+
+Outputs
+  ~/Documents/PETCTSEG/scripts/logs/resample_suv_qc.csv    : one row per input row
+  ~/Documents/PETCTSEG/scripts/logs/resample_suv_error.csv : failed rows (step + message)
+Default input CSV: ~/Documents/PETCTSEG/scripts/prep/resample_suv_prep.csv
+"""
+from __future__ import annotations
+
 import argparse
-import pandas as pd
+import gc
+import os
+import re
+import shutil
+import sys
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
+
 import numpy as np
+import pandas as pd
+import psutil
 import SimpleITK as sitk
 from tqdm import tqdm
 
-def get_script_dir():
+
+def get_script_dir() -> Path:
     try:
-        # Standard script execution
         return Path(__file__).resolve().parent
     except NameError:
-        # Fallback for interactive/notebook execution
         return Path(sys.argv[0]).resolve().parent
 
-# === Paths and Environment Setup ===
-SCRIPT_DIR        = Path(get_script_dir())
-CSV_INPUT_PATH    = SCRIPT_DIR.parent / "prep" / "resample_suv_prep.csv"
-ERROR_OUTPUT_PATH = SCRIPT_DIR.parent / "logs" / "resampling_error.csv"
 
-# === Resampling Core Function ===
-def resample_pet_to_ct(pet_image, ct_image):
-    """
-    Resample PET image to match CT physical grid (Origin, Spacing, Direction, Size)
-    using an Identity Transform to preserve native scanner coordinates.
-    """
-    identity_transform = sitk.Transform()
+SCRIPT_DIR = get_script_dir()
+# Fixed absolute locations, independent of where this script file lives
+CSV_INPUT_PATH = Path("~/Documents/PETCTSEG/scripts/prep/resample_suv_prep.csv").expanduser()
+LOGS_DIR = Path("~/Documents/PETCTSEG/scripts/logs").expanduser()
+ERROR_LOG_PATH = LOGS_DIR / "resample_suv_error.csv"
+QC_LOG_PATH = LOGS_DIR / "resample_suv_qc.csv"
 
-    return sitk.Resample(
-        pet_image,
-        ct_image,
-        identity_transform,
-        sitk.sitkLinear,
-        0.0,
-        sitk.sitkFloat32
-    )
+REQUIRED_COLS = ["ct", "suv", "pet"]
+GB = 1024 ** 3
 
-# === Exception Formatting Helper ===
+
+class StepError(Exception):
+    def __init__(self, step: str, msg: str):
+        super().__init__(msg)
+        self.step = step
+
+
 def format_exception_msg(err: Exception) -> str:
-    """
-    Extract core actionable description from SimpleITK/ITK C++ exceptions
-    and sanitize multi-line traceback into a single-line string for CSV integrity.
-    """
     msg = str(err)
-    if "Exception thrown in SimpleITK" in msg or "itk::ERROR" in msg.lower():
-        match = re.search(r"itk::ERROR:\s*(?:[A-Za-z0-9_]+\([^)]*\):\s*)?([^\n\r]+)", msg, re.IGNORECASE)
-        if match:
-            return f"SimpleITK Error: {match.group(1).strip()}"
+    if "Exception thrown in SimpleITK" in msg or "itk::error" in msg.lower():
+        m = re.search(r"itk::ERROR:\s*(?:[A-Za-z0-9_]+\([^)]*\):\s*)?([^\n\r]+)", msg, re.IGNORECASE)
+        if m:
+            return f"SimpleITK Error: {m.group(1).strip()}"
     return " ".join(msg.split())
 
-# === Single Row Worker Function ===
-def process_row(task_args):
-    """
-    Worker task executing resampling pipeline with memory reclamation and atomic file writes.
-    """
-    row_idx, raw_suv, raw_ct, raw_pet = task_args
 
-    # Initialize handles for guaranteed garbage collection in finally block
-    pet_image = None
-    ct_image = None
-    resampled_pet = None
-    stat_filter = None
-    temp_output_path = None
+def tmp_sibling(final_path: Path) -> Path:
+    return final_path.parent / f".tmp_{os.getpid()}_{final_path.name}"
+
+
+def resample_to_ct(suv_path: Path, ct_path: Path, pet_out: Path, qc: dict) -> None:
+    step = "resample"
+    pet_img = sitk.ReadImage(str(suv_path))
+    ct_img = sitk.ReadImage(str(ct_path))
+
+    if pet_img.GetDimension() == 4:
+        if pet_img.GetSize()[3] != 1:
+            raise StepError(step, f"Unsupported multi-frame 4D PET (frames={pet_img.GetSize()[3]})")
+        pet_img = pet_img[:, :, :, 0]
+    if pet_img.GetDimension() != 3:
+        raise StepError(step, f"Invalid PET dimension: {pet_img.GetDimension()}D")
+    if ct_img.GetDimension() == 4 and ct_img.GetSize()[3] == 1:
+        ct_img = ct_img[:, :, :, 0]
+    if ct_img.GetDimension() != 3:
+        raise StepError(step, f"Invalid CT dimension: {ct_img.GetDimension()}D")
+
+    stat = sitk.MinimumMaximumImageFilter()
+    stat.Execute(pet_img)
+    orig_max = stat.GetMaximum()
+    qc["pet_matrix"] = "x".join(map(str, pet_img.GetSize()))
+    qc["suv_max_native"] = round(float(orig_max), 4)
+
+    res = sitk.Resample(pet_img, ct_img, sitk.Transform(), sitk.sitkLinear, 0.0, sitk.sitkFloat32)
+
+    checks = [
+        ("Size", res.GetSize() == ct_img.GetSize()),
+        ("Spacing", np.allclose(res.GetSpacing(), ct_img.GetSpacing(), atol=1e-4)),
+        ("Origin", np.allclose(res.GetOrigin(), ct_img.GetOrigin(), atol=1e-4)),
+        ("Direction", np.allclose(res.GetDirection(), ct_img.GetDirection(), atol=1e-4)),
+    ]
+    for name, ok in checks:
+        if not ok:
+            raise StepError(step, f"Geometric mismatch in {name} between resampled PET and CT")
+
+    stat.Execute(res)
+    res_max = stat.GetMaximum()
+    qc["ct_matrix"] = "x".join(map(str, ct_img.GetSize()))
+    qc["suv_max_resampled"] = round(float(res_max), 4)
+    if orig_max > 0 and res_max <= 0:
+        raise StepError(step, "Zero spatial overlap: resampled PET is entirely blank")
+
+    del pet_img, ct_img
+    pet_out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = tmp_sibling(pet_out)
+    try:
+        sitk.WriteImage(res, str(tmp), useCompression=True)
+        if not tmp.is_file() or tmp.stat().st_size == 0:
+            raise StepError(step, "Resampled output is missing or 0 bytes")
+        os.replace(tmp, pet_out)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+    del res
+
+
+def process_row(idx: int, row: dict) -> tuple[dict, dict | None]:
+    sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(1)
+    qc: dict = {"_idx": idx}
+    if "subjid" in row:
+        qc["subjid"] = row.get("subjid")
+    qc.update({"ct": row.get("ct"), "suv": row.get("suv"), "pet": row.get("pet")})
+    step = "input"
 
     try:
-        # Limit SimpleITK internal threads to 1 per worker to prevent CPU contention
-        sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(1)
+        for k in REQUIRED_COLS:
+            v = row.get(k)
+            if v is None or pd.isna(v) or str(v).strip() == "":
+                raise StepError("input", f"Missing value in column '{k}'")
 
-        # 1. Validate raw inputs before string casting to catch NaN and empty values
-        if (
-            pd.isna(raw_suv) or pd.isna(raw_ct) or pd.isna(raw_pet) or
-            str(raw_suv).strip() == '' or str(raw_ct).strip() == '' or str(raw_pet).strip() == ''
-        ):
-            return row_idx, "Missing or invalid file path (suv, ct, or pet) in CSV row"
+        ct_path = Path(str(row["ct"]).strip())
+        suv_path = Path(str(row["suv"]).strip())
+        pet_out = Path(str(row["pet"]).strip())
 
-        pet_image_path = str(raw_suv).strip()
-        ct_image_path = str(raw_ct).strip()
-        output_path = str(raw_pet).strip()
+        if not ct_path.is_file():
+            raise StepError("input", f"CT file not found: {ct_path}")
+        if not suv_path.is_file():
+            raise StepError("input", f"SUV file not found: {suv_path}")
 
-        # 2. Check source file existence on disk
-        if not os.path.isfile(pet_image_path):
-            return row_idx, f"PET source file not found: {pet_image_path}"
-        if not os.path.isfile(ct_image_path):
-            return row_idx, f"CT source file not found: {ct_image_path}"
-
-        # 3. Read images
-        pet_image = sitk.ReadImage(pet_image_path)
-        ct_image = sitk.ReadImage(ct_image_path)
-
-        # 4. Handle 4D PET dimensions (squeeze singleton 4th axis to match 3D CT)
-        if pet_image.GetDimension() == 4:
-            if pet_image.GetSize()[3] == 1:
-                pet_image = pet_image[:, :, :, 0]
-            else:
-                return row_idx, f"Unsupported multi-frame 4D PET (frames={pet_image.GetSize()[3]})"
-        elif pet_image.GetDimension() != 3:
-            return row_idx, f"Invalid PET dimension: {pet_image.GetDimension()}D (expected 3D)"
-
-        if ct_image.GetDimension() != 3:
-            return row_idx, f"Invalid CT dimension: {ct_image.GetDimension()}D (expected 3D)"
-
-        # 5. Measure input PET maximum intensity
-        stat_filter = sitk.MinimumMaximumImageFilter()
-        stat_filter.Execute(pet_image)
-        orig_max_val = stat_filter.GetMaximum()
-
-        # 6. Resample directly to float32 in memory
-        resampled_pet = resample_pet_to_ct(pet_image, ct_image)
-
-        # 7. In-memory geometric verification against CT reference
-        checks = [
-            ("Size", resampled_pet.GetSize() == ct_image.GetSize()),
-            ("Spacing", np.allclose(resampled_pet.GetSpacing(), ct_image.GetSpacing(), atol=1e-4)),
-            ("Origin", np.allclose(resampled_pet.GetOrigin(), ct_image.GetOrigin(), atol=1e-4)),
-            ("Direction", np.allclose(resampled_pet.GetDirection(), ct_image.GetDirection(), atol=1e-4))
-        ]
-        for name, passed in checks:
-            if not passed:
-                return row_idx, f"Geometric mismatch in {name} between resampled PET and CT"
-
-        # 8. Detect silent spatial misalignment (all-zero resampled volume)
-        stat_filter.Execute(resampled_pet)
-        resampled_max_val = stat_filter.GetMaximum()
-
-        if orig_max_val > 0.0 and resampled_max_val <= 0.0:
-            return row_idx, "Zero physical spatial overlap detected: resampled PET is entirely blank"
-
-        # 9. Atomic disk write via temporary file to prevent corrupted partial outputs
-        target_dir = Path(output_path).parent
-        target_dir.mkdir(parents=True, exist_ok=True)
-        temp_output_path = target_dir / f".tmp_{os.getpid()}_{row_idx}_{Path(output_path).name}"
-
-        sitk.WriteImage(resampled_pet, str(temp_output_path), useCompression=True)
-
-        # Validate temporary file integrity prior to replacement
-        if not temp_output_path.is_file() or temp_output_path.stat().st_size == 0:
-            if temp_output_path.exists():
-                temp_output_path.unlink()
-            return row_idx, f"Output file creation failed or file is 0 bytes: {output_path}"
-
-        # Atomic rename to final destination
-        os.replace(temp_output_path, output_path)
-        temp_output_path = None
-
-        return row_idx, None
+        step = "resample"
+        resample_to_ct(suv_path, ct_path, pet_out, qc)
+        qc["status"] = "ok"
+        return qc, None
 
     except Exception as e:
-        # Clean up dangling temporary file on failure
-        if temp_output_path is not None and os.path.exists(temp_output_path):
-            try:
-                os.remove(temp_output_path)
-            except OSError:
-                pass
-        return row_idx, format_exception_msg(e)
-
+        err_step = e.step if isinstance(e, StepError) else step
+        msg = str(e) if isinstance(e, StepError) else format_exception_msg(e)
+        qc["status"] = f"failed:{err_step}"
+        return qc, {**row, "step": err_step, "error_msg": msg}
     finally:
-        # Explicit memory deallocation of large SimpleITK C++ buffers per task
-        del pet_image, ct_image, resampled_pet, stat_filter
         gc.collect()
 
-# === Main Pipeline Execution ===
-def main():
-    parser = argparse.ArgumentParser(description="Resample PET to the CT grid.")
-    parser.add_argument(
-        "--hdd",
-        action="store_true",
-        help="Enable HDD mode: strictly caps worker processes at 4 to prevent disk thrashing."
-    )
-    args = parser.parse_args()
 
-    # Determine CPU core availability with safe fallback
-    physical_cores = psutil.cpu_count(logical=False) or os.cpu_count() or 2
+def default_workers() -> int:
+    phys = psutil.cpu_count(logical=False) or os.cpu_count() or 2
+    avail_gb = psutil.virtual_memory().available / GB
+    return max(1, min(4, phys - 2, int(avail_gb // 4)))
 
-    # Storage-aware worker allocation
-    if args.hdd:
-        num_workers = min(4, max(1, physical_cores // 2))
-        storage_mode = "HDD (Throttled, Max 4 Workers)"
-    else:
-        num_workers = max(1, physical_cores // 2)
-        storage_mode = "SSD (High Throughput, Full Concurrency)"
 
-    print(f"Active Mode: {storage_mode} -> Running with {num_workers} workers")
+def make_executor(n: int) -> ProcessPoolExecutor:
+    try:
+        return ProcessPoolExecutor(max_workers=n, max_tasks_per_child=1)
+    except TypeError:
+        return ProcessPoolExecutor(max_workers=n)
 
-    if not CSV_INPUT_PATH.exists():
-        print(f"[ERROR] Input CSV not found: {CSV_INPUT_PATH}")
-        sys.exit(1)
 
-    # Prepare log output directory
-    ERROR_OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Resample SUV to CT grid -> PET (always overwrite)")
+    ap.add_argument("--csv", type=Path, default=CSV_INPUT_PATH, help=f"input CSV (default {CSV_INPUT_PATH})")
+    ap.add_argument("--workers", type=int, default=None, help="number of worker processes (default: auto)")
+    args = ap.parse_args()
 
-    # Reset DataFrame index to guarantee 1:1 positional and label integrity
-    df = pd.read_csv(CSV_INPUT_PATH).reset_index(drop=True)
-    progress_bar = tqdm(total=len(df), desc='Resampling', unit='image')
-    error_records = []
+    if not args.csv.exists():
+        sys.exit(f"[ERROR] Input CSV not found: {args.csv}")
 
-    # Extract primitive values via fast C-level zip to bypass pandas overhead
-    tasks = list(zip(df.index, df['suv'], df['ct'], df['pet']))
+    df = pd.read_csv(args.csv, dtype=str)
+    missing = [c for c in REQUIRED_COLS if c not in df.columns]
+    if missing:
+        sys.exit(f"[ERROR] CSV missing columns: {missing}")
 
-    with ProcessPoolExecutor(max_workers=num_workers) as executor:
-        futures = {executor.submit(process_row, task): task[0] for task in tasks}
+    n_workers = args.workers or default_workers()
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    rows = df.to_dict("records")
 
-        for future in as_completed(futures):
-            row_idx = futures[future]
-            try:
-                idx, error = future.result()
-                if error:
-                    err_row = df.loc[idx].to_dict()
-                    err_row['error_msg'] = error
-                    error_records.append(err_row)
-            except Exception as e:
-                err_row = df.loc[row_idx].to_dict()
-                err_row['error_msg'] = format_exception_msg(e)
-                error_records.append(err_row)
-            finally:
-                progress_bar.update(1)
+    print(f"Rows: {len(rows)} | workers: {n_workers} | overwrite: always | "
+          f"RAM available: {psutil.virtual_memory().available / GB:.1f} GB")
 
-    progress_bar.close()
+    qc_records, error_records = [], []
+    with make_executor(n_workers) as ex:
+        futures = {ex.submit(process_row, i, r): (i, r) for i, r in enumerate(rows)}
+        with tqdm(total=len(futures), desc="Resample", unit="row") as pbar:
+            for fut in as_completed(futures):
+                i, row = futures[fut]
+                try:
+                    qc, err = fut.result()
+                    qc_records.append(qc)
+                    if err:
+                        error_records.append(err)
+                except Exception as e:  # worker crash (e.g. out of memory)
+                    error_records.append({**row, "step": "worker", "error_msg": format_exception_msg(e)})
+                    qc_records.append({"_idx": i, "ct": row.get("ct"), "suv": row.get("suv"),
+                                       "pet": row.get("pet"), "status": "failed:worker"})
+                pbar.update(1)
+                pbar.set_postfix(failed=len(error_records))
+
+    qc_df = pd.DataFrame(qc_records)
+    if not qc_df.empty:
+        qc_df = qc_df.sort_values("_idx").drop(columns="_idx")
+    qc_df.to_csv(QC_LOG_PATH, index=False)
+    print(f"[i] QC table: {QC_LOG_PATH}")
 
     if error_records:
-        error_df = pd.DataFrame(error_records)
-        error_df.to_csv(ERROR_OUTPUT_PATH, index=False)
-        print(f"[!] Saved {len(error_records)} failed cases to {ERROR_OUTPUT_PATH}")
+        pd.DataFrame(error_records).to_csv(ERROR_LOG_PATH, index=False)
+        print(f"[!] {len(error_records)} failed rows -> {ERROR_LOG_PATH}")
     else:
-        print("[+] All cases resampled and verified successfully.")
+        if ERROR_LOG_PATH.exists():
+            ERROR_LOG_PATH.unlink()
+        print("[+] All rows completed successfully.")
+
 
 if __name__ == "__main__":
     main()
