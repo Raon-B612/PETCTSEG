@@ -23,7 +23,10 @@ Design notes
   - No json sidecar (-b n).
   - Default: subjects whose ct, suv and pet outputs all exist are skipped.
     --overwrite reprocesses everything. A subject with only some outputs is always redone.
-  - SUV computation delegated to pysuv (validated vs QIBA DRO; matches LIFEx v25.06).
+  - SUV computation delegated to pysuv for DecayCorrection=START (validated vs QIBA DRO;
+    matches LIFEx v25.06). DecayCorrection=ADMIN with Units=BQML (e.g., quantitative
+    Siemens xSPECT) uses decay_factor=1.0 directly since activity is already decay-corrected
+    to administration time.
 """
 from __future__ import annotations
 
@@ -327,15 +330,52 @@ def convert_suv(petdcm: Path, suv_out: Path, warn: list[str], qc: dict) -> pydic
             "pet_matrix": f"{int(ref.Columns)}x{int(ref.Rows)}x{len(slices)}",
         })
 
+        decay_corr = str(getattr(info, "decay_correction", "") or "").upper()
+        units = str(getattr(info, "units", "") or "").upper()
+
         # Allocate float32 directly; read pixel data one slice at a time (low memory)
         nx, ny, nz = int(ref.Columns), int(ref.Rows), len(slices)
         suv = np.empty((nx, ny, nz), dtype=np.float32)
-        for k, (p, _) in enumerate(slices):
+        if decay_corr == "ADMIN":
+            if units != "BQML":
+                raise StepError(
+                    step,
+                    f"Unsupported Units '{units}' with DecayCorrection=ADMIN (only BQML is supported)",
+                )
             try:
-                s = pysuv.compute_suv(str(p), normalization="bw")
+                rp_info = ref.RadiopharmaceuticalInformationSequence[0]
+                injected_dose_bq = float(rp_info.RadionuclideTotalDose)
+                patient_weight_g = float(ref.PatientWeight) * 1000.0
             except Exception as e:
-                raise StepError(step, f"pysuv failed on {p.name}: {format_exception_msg(e)}")
-            suv[:, :, k] = np.asarray(s, dtype=np.float32).T   # (rows, cols) -> (x, y)
+                raise StepError(
+                    step,
+                    f"Failed to read dose/weight for DecayCorrection=ADMIN: {format_exception_msg(e)}",
+                )
+            if injected_dose_bq <= 0 or patient_weight_g <= 0:
+                raise StepError(
+                    step,
+                    f"Invalid dose ({injected_dose_bq} Bq) or weight ({patient_weight_g} g) for DecayCorrection=ADMIN",
+                )
+            for k, (p, _) in enumerate(slices):
+                try:
+                    ds = pydicom.dcmread(p, force=True)
+                    activity_bqml = (
+                        ds.pixel_array.astype(np.float64) * float(ds.RescaleSlope)
+                        + float(ds.RescaleIntercept)
+                    )
+                    s = activity_bqml * patient_weight_g / injected_dose_bq
+                except Exception as e:
+                    raise StepError(step, f"SUV (ADMIN) failed on {p.name}: {format_exception_msg(e)}")
+                suv[:, :, k] = np.asarray(s, dtype=np.float32).T   # (rows, cols) -> (x, y)
+            descrip = b"SUVbw [g/mL], float32, DecayCorrection=ADMIN"
+        else:
+            for k, (p, _) in enumerate(slices):
+                try:
+                    s = pysuv.compute_suv(str(p), normalization="bw")
+                except Exception as e:
+                    raise StepError(step, f"pysuv failed on {p.name}: {format_exception_msg(e)}")
+                suv[:, :, k] = np.asarray(s, dtype=np.float32).T   # (rows, cols) -> (x, y)
+            descrip = b"SUVbw [g/mL], float32, computed with pysuv"
 
     for w in caught:
         msg = " ".join(str(w.message).split())
@@ -365,7 +405,7 @@ def convert_suv(petdcm: Path, suv_out: Path, warn: list[str], qc: dict) -> pydic
     img.set_sform(affine, code=1)
     img.header.set_xyzt_units("mm")
     img.header["intent_name"] = b"SUVbw g/mL"
-    img.header["descrip"] = b"SUVbw [g/mL], float32, computed with pysuv"
+    img.header["descrip"] = descrip
 
     suv_out.parent.mkdir(parents=True, exist_ok=True)
     tmp = tmp_sibling(suv_out)
